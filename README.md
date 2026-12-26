@@ -6,16 +6,33 @@ Why did Go skip every file in this directory? **gomissing** shows the file that 
 
 ![Changing the target settings makes two previously excluded files eligible](assets/demo.gif)
 
+[Open the interactive report](https://xrs0.github.io/gomissing/) · [Download binaries](https://github.com/XRS0/gomissing/releases/latest)
+
 ## Install
 
 [Download a release binary](https://github.com/XRS0/gomissing/releases/latest) or install with Go 1.23 or later.
 
 ```sh
-go install github.com/XRS0/gomissing@v0.1.0
+go install github.com/XRS0/gomissing@v0.2.0
 gomissing --demo
 ```
 
 From a source checkout, use `go build -o gomissing .` and `./gomissing --demo`.
+
+## Offline report
+
+```sh
+gomissing --demo --html > demo.html
+gomissing --html -target linux/arm64 ./driver > report.html
+```
+
+Open the file in a browser. Press `/` to filter rows, switch between the table and text, or save the visible results. The report embeds its own styles, scripts and [fonts](assets/FONTS.txt). It runs offline without a local server.
+
+Filter by `excluded` to isolate the files that need attention. Try `-cgo=1 -tags sqlite,enterprise` in the demo to change the selection.
+
+The usual exit codes still apply. A finding can produce a complete report and a nonzero exit code. Review the contents before sharing. Terminal emphasis on macOS and Linux respects `NO_COLOR` and is disabled when output is redirected.
+
+[![Interactive report with a searchable table](assets/report.png)](https://xrs0.github.io/gomissing/)
 
 ## Read a build constraint
 

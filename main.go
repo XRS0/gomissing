@@ -25,6 +25,7 @@ Usage:
   -cgo 0|1          default: host setting, off for cross targets
   -tags A,B         add comma-separated build tags
   --demo            inspect built-in fixtures, no project needed
+  --html            write a standalone HTML report to stdout
 
 Exit: 0 selected sources or demo, 1 no selected sources, 2 error.
 `
@@ -146,7 +147,13 @@ func inspectDir(ctx build.Context, dir string) ([]row, error) {
 	return rows, nil
 }
 
-func report(out io.Writer, ctx build.Context, rows []row) (selected, uncertain int) {
+type selection struct {
+	context                       string
+	rows                          []row
+	selected, ordinary, uncertain int
+}
+
+func summarize(ctx build.Context, rows []row) selection {
 	tags := strings.Join(ctx.BuildTags, ",")
 	if tags == "" {
 		tags = "none"
@@ -155,30 +162,60 @@ func report(out io.Writer, ctx build.Context, rows []row) (selected, uncertain i
 	if ctx.CgoEnabled {
 		cgo = "on"
 	}
-	fmt.Fprintf(out, "gomissing  %s/%s  ·  cgo %s  ·  tags %s\n\n", ctx.GOOS, ctx.GOARCH, cgo, tags)
+	s := selection{
+		context: fmt.Sprintf("%s/%s  ·  cgo %s  ·  tags %s", ctx.GOOS, ctx.GOARCH, cgo, tags),
+		rows:    rows,
+	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].name < rows[j].name })
-	w := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
-	fmt.Fprintln(w, "FILE\tSTATUS\tREASON")
-	ordinary := 0
 	for _, r := range rows {
 		switch r.status {
 		case "selected":
-			selected++
+			s.selected++
 		case "unknown", "invalid":
-			uncertain++
+			s.uncertain++
 		}
 		if r.status != "test only" && r.status != "ignored" {
-			ordinary++
+			s.ordinary++
 		}
+	}
+	return s
+}
+
+func (s selection) summary() string {
+	summary := fmt.Sprintf("%d/%d ordinary files selected", s.selected, s.ordinary)
+	if s.uncertain != 0 {
+		summary += fmt.Sprintf("  ·  %d unresolved", s.uncertain)
+	}
+	return summary
+}
+
+func (s selection) web(demo bool) webReport {
+	report := webReport{
+		Tool: "gomissing", Title: "Build selection", Context: s.context, Summary: s.summary(), Demo: demo,
+		Columns: []string{"File", "Status", "Reason"},
+	}
+	for _, r := range s.rows {
+		report.Rows = append(report.Rows, []string{safe(r.name), r.status, safe(r.reason)})
+	}
+	return report
+}
+
+func (s selection) render(out io.Writer) error {
+	style := terminalStyle(out)
+	if _, err := fmt.Fprintf(out, "%sgomissing%s  %s\n\n%s", style.bold, style.reset, s.context, style.gray); err != nil {
+		return err
+	}
+	// Keep the escape codes out of measured columns.
+	w := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
+	fmt.Fprintln(w, "FILE\tSTATUS\tREASON"+style.reset)
+	for _, r := range s.rows {
 		fmt.Fprintf(w, "%s\t%s\t%s\n", safe(r.name), r.status, safe(r.reason))
 	}
-	w.Flush()
-	fmt.Fprintf(out, "\n%d/%d ordinary files selected", selected, ordinary)
-	if uncertain != 0 {
-		fmt.Fprintf(out, "  ·  %d unresolved", uncertain)
+	if err := w.Flush(); err != nil {
+		return err
 	}
-	fmt.Fprintln(out)
-	return selected, uncertain
+	_, err := fmt.Fprintf(out, "\n%s%s%s\n", style.bold, s.summary(), style.reset)
+	return err
 }
 
 func run(args []string, out, errOut io.Writer) int {
@@ -188,6 +225,7 @@ func run(args []string, out, errOut io.Writer) int {
 	target := flags.String("target", "", "target platform")
 	cgo := flags.String("cgo", "", "enable or disable cgo")
 	tags := flags.String("tags", "", "build tag list")
+	html := flags.Bool("html", false, "write a standalone HTML report to stdout")
 	demo := flags.Bool("demo", false, "use synthetic sources")
 	if err := flags.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -230,11 +268,19 @@ func run(args []string, out, errOut io.Writer) int {
 			return fail(err)
 		}
 	}
-	selected, uncertain := report(out, ctx, rows)
-	if uncertain != 0 {
+	result := summarize(ctx, rows)
+	if *html {
+		err = writeHTML(out, result.web(*demo))
+	} else {
+		err = result.render(out)
+	}
+	if err != nil {
+		return fail(err)
+	}
+	if result.uncertain != 0 {
 		return 2
 	}
-	if selected == 0 && !*demo {
+	if result.selected == 0 && !*demo {
 		return 1
 	}
 	return 0

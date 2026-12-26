@@ -99,3 +99,30 @@ func TestDirectoryExitStatus(t *testing.T) {
 	write("broken.go", "this is not Go")
 	inspectExit(2)
 }
+
+func TestSelectionForms(t *testing.T) {
+	ctx, err := makeContext("linux/arm64", "0", "sqlite")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []row
+	for name, src := range demoFiles {
+		rows = append(rows, inspect(ctx, name, []byte(src)))
+	}
+	selection := summarize(ctx, rows)
+	report := selection.web(true)
+	if !report.Demo || len(report.Rows) != 4 || report.Rows[0][0] != "cache_arm.go" || report.Rows[1][1] != "excluded" {
+		t.Fatalf("unexpected report %+v", report)
+	}
+	if report.Summary != "0/3 ordinary files selected" {
+		t.Fatal(report.Summary)
+	}
+	t.Setenv("TERM", "xterm-256color")
+	var out bytes.Buffer
+	if err := selection.render(&out); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "\x1b") || !strings.Contains(out.String(), report.Summary) {
+		t.Fatalf("unexpected redirected output: %q", out.String())
+	}
+}
