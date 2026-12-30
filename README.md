@@ -2,7 +2,7 @@
 
 <h3 align="center">Why did Go skip that file?</h3>
 
-<p align="center"><strong><a href="https://xrs0.github.io/gomissing/">Open report</a></strong> &nbsp; · &nbsp; <a href="#install">Install</a> &nbsp; · &nbsp; <a href="examples/comparison.json">Sample JSON</a> &nbsp; · &nbsp; <a href="https://github.com/XRS0/gomissing/releases/latest">Binaries</a> &nbsp; · &nbsp; <a href="https://github.com/XRS0/gomissing/releases/tag/v0.3.0">v0.3.0</a></p>
+<p align="center"><strong><a href="https://xrs0.github.io/gomissing/">Open report</a></strong> &nbsp; · &nbsp; <a href="https://github.com/XRS0/gomissing/releases/download/v0.3.0/gomissing.html">Offline HTML</a> &nbsp; · &nbsp; <a href="#install">Install</a> &nbsp; · &nbsp; <a href="examples/comparison.json">Sample JSON</a> &nbsp; · &nbsp; <a href="https://github.com/XRS0/gomissing/releases/tag/v0.3.0">Binaries v0.3.0</a></p>
 
 Compare two Go build configurations in one table. See which file names, build tags and cgo settings change the selection before you start a build.
 
