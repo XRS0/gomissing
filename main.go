@@ -20,14 +20,22 @@ Usage:
   gomissing [flags] [directory]
   gomissing -target linux/arm64 -cgo=0 -tags sqlite ./driver
   gomissing --demo [-cgo=1]
+  gomissing --demo --compare linux/arm --compare-cgo=1 --changed
 
   -target OS/ARCH   default: current Go build context
   -cgo 0|1          default: host setting, off for cross targets
   -tags A,B         add comma-separated build tags
   --demo            inspect built-in fixtures, no project needed
-  --html            write a standalone HTML report to stdout
+  --compare OS/ARCH   compare another target using the same file contents
+  --compare-tags A,B  replace baseline tags on the second side only
+  --compare-cgo 0|1   replace baseline cgo on the second side only
+  --changed           show only rows whose status or reason changed
+  --html              write a standalone HTML report to stdout
+  --json              write one JSON report (exclusive with --html)
 
 Exit: 0 selected sources or demo, 1 no selected sources, 2 error.
+In a comparison, selection is evaluated on the second side.
+Unresolved rows on either side take precedence.
 `
 
 // Limit cross-target explanations to a documented set. This list is not
@@ -119,35 +127,57 @@ func readSource(path string) ([]byte, error) {
 	return b, nil
 }
 
-func inspectDir(ctx build.Context, dir string) ([]row, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	var rows []row
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".go") {
-			continue
+// Read each regular source file only once, then pass the same bytes to
+// every target. This avoids a second directory walk or an in-memory tree.
+func scan(dir string, demo bool, contexts []build.Context) ([]selection, error) {
+	rows := make([][]row, len(contexts))
+	add := func(name string, data []byte, regular bool) {
+		for i, ctx := range contexts {
+			r := row{name, "unknown", "non-regular file or symlink"}
+			if regular {
+				r = inspect(ctx, name, data)
+			}
+			rows[i] = append(rows[i], r)
 		}
-		info, err := entry.Info()
+	}
+	if demo {
+		for name, src := range demoFiles {
+			add(name, []byte(src), true)
+		}
+	} else {
+		entries, err := os.ReadDir(dir)
 		if err != nil {
 			return nil, err
 		}
-		if !info.Mode().IsRegular() {
-			rows = append(rows, row{name, "unknown", "non-regular file or symlink"})
-			continue
+		for _, entry := range entries {
+			name := entry.Name()
+			if entry.IsDir() || !strings.HasSuffix(name, ".go") {
+				continue
+			}
+			info, err := entry.Info()
+			if err != nil {
+				return nil, err
+			}
+			if !info.Mode().IsRegular() {
+				add(name, nil, false)
+				continue
+			}
+			data, err := readSource(filepath.Join(dir, name))
+			if err != nil {
+				return nil, err
+			}
+			add(name, data, true)
 		}
-		data, err := readSource(filepath.Join(dir, name))
-		if err != nil {
-			return nil, err
-		}
-		rows = append(rows, inspect(ctx, name, data))
 	}
-	return rows, nil
+	selections := make([]selection, len(contexts))
+	for i, ctx := range contexts {
+		selections[i] = summarize(ctx, rows[i])
+	}
+	return selections, nil
 }
 
 type selection struct {
+	config                        configuration
 	context                       string
 	rows                          []row
 	selected, ordinary, uncertain int
@@ -163,6 +193,7 @@ func summarize(ctx build.Context, rows []row) selection {
 		cgo = "on"
 	}
 	s := selection{
+		config:  configOf(ctx),
 		context: fmt.Sprintf("%s/%s  ·  cgo %s  ·  tags %s", ctx.GOOS, ctx.GOARCH, cgo, tags),
 		rows:    rows,
 	}
@@ -201,20 +232,26 @@ func (s selection) web(demo bool) webReport {
 }
 
 func (s selection) render(out io.Writer) error {
+	return renderTable(out, s.context, s.summary(), []string{"FILE", "STATUS", "REASON"}, func(yield func(...string)) {
+		for _, r := range s.rows {
+			yield(safe(r.name), safe(r.status), safe(r.reason))
+		}
+	})
+}
+
+// Keep the control sequences outside the measured columns.
+func renderTable(out io.Writer, context, summary string, columns []string, each func(func(...string))) error {
 	style := terminalStyle(out)
-	if _, err := fmt.Fprintf(out, "%sgomissing%s  %s\n\n%s", style.bold, style.reset, s.context, style.gray); err != nil {
+	if _, err := fmt.Fprintf(out, "%sgomissing%s  %s\n\n%s", style.bold, style.reset, context, style.gray); err != nil {
 		return err
 	}
-	// Keep the escape codes out of measured columns.
 	w := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
-	fmt.Fprintln(w, "FILE\tSTATUS\tREASON"+style.reset)
-	for _, r := range s.rows {
-		fmt.Fprintf(w, "%s\t%s\t%s\n", safe(r.name), r.status, safe(r.reason))
-	}
+	fmt.Fprintln(w, strings.Join(columns, "\t")+style.reset)
+	each(func(cells ...string) { fmt.Fprintln(w, strings.Join(cells, "\t")) })
 	if err := w.Flush(); err != nil {
 		return err
 	}
-	_, err := fmt.Fprintf(out, "\n%s%s%s\n", style.bold, s.summary(), style.reset)
+	_, err := fmt.Fprintf(out, "\n%s%s%s\n", style.bold, summary, style.reset)
 	return err
 }
 
@@ -226,6 +263,11 @@ func run(args []string, out, errOut io.Writer) int {
 	cgo := flags.String("cgo", "", "enable or disable cgo")
 	tags := flags.String("tags", "", "build tag list")
 	html := flags.Bool("html", false, "write a standalone HTML report to stdout")
+	machine := flags.Bool("json", false, "write a structured JSON report")
+	compare := flags.String("compare", "", "second OS/ARCH")
+	compareTags := flags.String("compare-tags", "", "second build tag list")
+	compareCgo := flags.String("compare-cgo", "", "second cgo setting")
+	changed := flags.Bool("changed", false, "hide unchanged rows")
 	demo := flags.Bool("demo", false, "use synthetic sources")
 	if err := flags.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -237,6 +279,8 @@ func run(args []string, out, errOut io.Writer) int {
 		flags.Usage()
 		return 2
 	}
+	provided := make(map[string]bool)
+	flags.Visit(func(f *flag.Flag) { provided[f.Name] = true })
 	if *demo {
 		if *target == "" {
 			*target = "linux/arm64"
@@ -244,43 +288,83 @@ func run(args []string, out, errOut io.Writer) int {
 		if *cgo == "" {
 			*cgo = "0"
 		}
-		if *tags == "" {
+		if !provided["tags"] {
 			*tags = "sqlite"
 		}
 	}
 	fail := func(err error) int { fmt.Fprintln(errOut, "gomissing:", safe(err.Error())); return 2 }
+	if *html && *machine {
+		return fail(fmt.Errorf("--json and --html require separate invocations"))
+	}
+	if provided["compare"] && *compare == "" {
+		return fail(fmt.Errorf("--compare needs OS/ARCH"))
+	}
+	if provided["compare-cgo"] && *compareCgo == "" {
+		return fail(fmt.Errorf("--compare-cgo needs 0 or 1"))
+	}
+	comparing := provided["compare"] || provided["compare-tags"] || provided["compare-cgo"]
+	if *changed && !comparing {
+		return fail(fmt.Errorf("--changed requires a comparison"))
+	}
 	ctx, err := makeContext(*target, *cgo, *tags)
 	if err != nil {
 		return fail(err)
 	}
-	var rows []row
-	if *demo {
-		for name, src := range demoFiles {
-			rows = append(rows, inspect(ctx, name, []byte(src)))
+	contexts := []build.Context{ctx}
+	if comparing {
+		// Inherit resolved values, even when comparing a host with a cross
+		// target. A target-only change should isolate one variable.
+		if !provided["compare"] {
+			*compare = ctx.GOOS + "/" + ctx.GOARCH
 		}
-	} else {
-		dir := "."
-		if flags.NArg() == 1 {
-			dir = flags.Arg(0)
+		if !provided["compare-tags"] {
+			*compareTags = *tags
 		}
-		rows, err = inspectDir(ctx, dir)
+		if !provided["compare-cgo"] {
+			*compareCgo = "0"
+			if ctx.CgoEnabled {
+				*compareCgo = "1"
+			}
+		}
+		second, err := makeContext(*compare, *compareCgo, *compareTags)
 		if err != nil {
 			return fail(err)
 		}
+		contexts = append(contexts, second)
 	}
-	result := summarize(ctx, rows)
-	if *html {
-		err = writeHTML(out, result.web(*demo))
-	} else {
-		err = result.render(out)
+	dir := "."
+	if flags.NArg() == 1 {
+		dir = flags.Arg(0)
+	}
+	results, err := scan(dir, *demo, contexts)
+	if err != nil {
+		return fail(err)
+	}
+	var diff *comparison
+	if comparing {
+		diff = compareSelections(results[0], results[1], *changed)
+	}
+	switch {
+	case *machine:
+		err = writeJSON(out, *demo, results[0], diff)
+	case diff != nil && *html:
+		err = writeHTML(out, diff.web(*demo))
+	case diff != nil:
+		err = diff.render(out)
+	case *html:
+		err = writeHTML(out, results[0].web(*demo))
+	default:
+		err = results[0].render(out)
 	}
 	if err != nil {
 		return fail(err)
 	}
-	if result.uncertain != 0 {
-		return 2
+	for _, s := range results {
+		if s.uncertain != 0 {
+			return 2
+		}
 	}
-	if result.selected == 0 && !*demo {
+	if results[len(results)-1].selected == 0 && !*demo {
 		return 1
 	}
 	return 0

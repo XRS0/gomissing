@@ -1,0 +1,77 @@
+{
+    "schema": "gomissing/v1",
+    "demo": true,
+    "before": {
+        "target": "linux/arm64",
+        "cgo": false,
+        "tags": [
+            "sqlite"
+        ],
+        "ordinary": 3,
+        "selected": 0,
+        "unresolved": 0
+    },
+    "after": {
+        "target": "linux/arm",
+        "cgo": true,
+        "tags": [
+            "sqlite",
+            "enterprise"
+        ],
+        "ordinary": 3,
+        "selected": 3,
+        "unresolved": 0
+    },
+    "changed": 3,
+    "changed_only": false,
+    "files": [
+        {
+            "name": "cache_arm.go",
+            "before": {
+                "status": "excluded",
+                "reason": "filename selects arm, target is arm64"
+            },
+            "after": {
+                "status": "selected",
+                "reason": "matches target and tags"
+            },
+            "changed": true
+        },
+        {
+            "name": "native.go",
+            "before": {
+                "status": "excluded",
+                "reason": "import \"C\" requires cgo"
+            },
+            "after": {
+                "status": "selected",
+                "reason": "import \"C\" with cgo enabled"
+            },
+            "changed": true
+        },
+        {
+            "name": "store.go",
+            "before": {
+                "status": "excluded",
+                "reason": "unsatisfied: enterprise"
+            },
+            "after": {
+                "status": "selected",
+                "reason": "matches target and tags"
+            },
+            "changed": true
+        },
+        {
+            "name": "store_test.go",
+            "before": {
+                "status": "test only",
+                "reason": "excluded from regular builds"
+            },
+            "after": {
+                "status": "test only",
+                "reason": "excluded from regular builds"
+            },
+            "changed": false
+        }
+    ]
+}
